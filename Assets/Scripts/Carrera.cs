@@ -3,175 +3,274 @@ using UnityEngine;
 [DisallowMultipleComponent]
 public sealed class Carrera : MonoBehaviour
 {
+    [SerializeField] private Circuito circuito;
     [SerializeField] private Transform carro;
     [SerializeField] private Transform chasis;
-    [SerializeField] private Transform[] ruedas;
+    [SerializeField, Tooltip("Ruedas delanteras primero.")] private Transform[] ruedas = System.Array.Empty<Transform>();
     [SerializeField] private Camera camara;
-    [SerializeField] private Collider[] barreras;
-    [SerializeField] private float lineaDeMeta = 1600f;
-    [SerializeField] private Vector3 dimensionesCarro = new Vector3(1.27f, 0.5f, 2.26f);
+    [SerializeField] private Transform anclajeCockpit;
+    [SerializeField] private Renderer cabezaPiloto;
+    [SerializeField] private LayerMask barreras;
+    [SerializeField, Min(1)] private int vueltas = 3;
 
-    private const float LimiteLateral = 8.3f;
     private const float VelocidadMaxima = 47f;
-    private const float Inicio = 8f;
+    private const float VelocidadEnArena = 15f;
+    private const float VelocidadEnReversa = 9f;
+    private const float RadioRueda = 0.36f;
+    private static readonly Vector3 SemidimensionesCarro = new Vector3(1f, 0.44f, 2.73f);
+    private static readonly Color Fondo = new Color(0.06f, 0.07f, 0.08f, 0.84f);
+    private static readonly Color Texto = new Color(0.96f, 0.96f, 0.95f);
+    private static readonly Color Secundario = new Color(0.76f, 0.77f, 0.78f);
 
+    private struct EstadoCarro
+    {
+        public Vector3 Posicion;
+        public Quaternion Rotacion;
+        public float Giro;
+        public float Inclinacion;
+        public float Rodaje;
+    }
+
+    private EstadoCarro estado;
+    private EstadoCarro estadoAnterior;
+    private Quaternion rumboCamara;
+    private float campoExterior;
+    private float cercaExterior;
+    private float lejosExterior;
+    private bool vistaCockpit;
     private float velocidad;
-    private float giro;
-    private float rotacionRuedas;
     private float tiempo;
+    private int vueltasCompletadas;
+    private int siguienteControl;
     private bool enCarrera;
-    private bool ganador;
+    private bool termino;
+    private bool controlOmitido;
+    private Quaternion[] orientacionesRuedas;
 
-    private static readonly Color Tinta = new Color(0.04f, 0.09f, 0.11f, 0.94f);
-    private static readonly Color Texto = new Color(0.93f, 0.96f, 0.92f);
-    private static readonly Color Menta = new Color(0.32f, 0.93f, 0.77f);
-    private static readonly Color Suave = new Color(0.65f, 0.76f, 0.75f);
+    private void Awake()
+    {
+        campoExterior = camara.fieldOfView;
+        cercaExterior = camara.nearClipPlane;
+        lejosExterior = camara.farClipPlane;
+
+        orientacionesRuedas = new Quaternion[ruedas.Length];
+        for (int i = 0; i < ruedas.Length; i++)
+            orientacionesRuedas[i] = ruedas[i].localRotation;
+    }
 
     private void Start() => Reiniciar();
 
     private void Update()
     {
-        if (Input.GetKeyDown(KeyCode.R) || (ganador && Input.GetKeyDown(KeyCode.Return)))
+        if (Input.GetKeyDown(KeyCode.C))
+            CambiarVista();
+
+        if (Input.GetKeyDown(KeyCode.R) || (termino && Input.GetKeyDown(KeyCode.Return)))
             Reiniciar();
+    }
+
+    private void CambiarVista()
+    {
+        vistaCockpit = !vistaCockpit;
+        AplicarVista();
+    }
+
+    private void FixedUpdate()
+    {
+        if (termino)
+        {
+            estadoAnterior = estado;
+            return;
+        }
 
         float acelerador = (Pulsada(KeyCode.W, KeyCode.UpArrow) ? 1f : 0f)
             - (Pulsada(KeyCode.S, KeyCode.DownArrow) ? 1f : 0f);
         float direccion = (Pulsada(KeyCode.D, KeyCode.RightArrow) ? 1f : 0f)
             - (Pulsada(KeyCode.A, KeyCode.LeftArrow) ? 1f : 0f);
-
-        Avanzar(acelerador, direccion, Input.GetKey(KeyCode.Space), Time.deltaTime);
+        Avanzar(acelerador, direccion, Input.GetKey(KeyCode.Space), Time.fixedDeltaTime);
     }
 
     private void Avanzar(float acelerador, float direccion, bool freno, float delta)
     {
-        if (ganador)
-            return;
-
+        estadoAnterior = estado;
         enCarrera |= acelerador > 0f;
         if (enCarrera)
             tiempo += delta;
 
-        float objetivo = acelerador >= 0f ? acelerador * VelocidadMaxima : acelerador * 9f;
-        float empuje = acelerador == 0f ? 4f : 13f;
-        if (freno || (acelerador < 0f && velocidad > 0f))
+        Vector3 origen = estado.Posicion;
+        bool asfalto = circuito.EnAsfalto(origen);
+        float maxima = asfalto ? VelocidadMaxima : VelocidadEnArena;
+        float objetivo = acelerador * (acelerador >= 0f ? maxima : VelocidadEnReversa);
+        float empuje = acelerador == 0f ? (asfalto ? 4f : 16f) : 13f;
+        if (freno || acelerador * velocidad < 0f)
         {
             objetivo = 0f;
             empuje = 27f;
         }
 
         velocidad = Mathf.MoveTowards(velocidad, objetivo, empuje * delta);
-        float giroObjetivo = direccion * Mathf.Lerp(43f, 24f, Mathf.Abs(velocidad) / VelocidadMaxima);
-        giro = Mathf.MoveTowards(giro, giroObjetivo, 140f * delta);
-        Quaternion rotacion = Quaternion.Euler(0f, giro, 0f);
-        Vector3 origen = carro.position;
-        Vector3 siguiente = origen + rotacion * Vector3.forward * (velocidad * delta);
-        siguiente.x = Mathf.Clamp(siguiente.x, -LimiteLateral, LimiteLateral);
-        siguiente.z = Mathf.Max(Inicio - 5f, siguiente.z);
+        estado.Giro = Mathf.MoveTowards(estado.Giro, direccion, 7f * delta);
+        float rapidez = Mathf.Abs(velocidad);
+        float tasaDeGiro = Mathf.Lerp(100f, 66f, rapidez / VelocidadMaxima) *
+            Mathf.InverseLerp(0f, 7f, rapidez);
+        float angulo = estado.Giro * tasaDeGiro * Mathf.Sign(velocidad) * delta;
+        Quaternion rotacion = estado.Rotacion * Quaternion.Euler(0f, angulo, 0f);
+        Vector3 movimiento = Quaternion.Slerp(estado.Rotacion, rotacion, 0.5f) *
+            Vector3.forward * (velocidad * delta);
 
-        if (Choca(origen, siguiente, rotacion))
-            velocidad = 0f;
-        else
-            carro.position = siguiente;
-
-        carro.rotation = rotacion;
-        chasis.localRotation = Quaternion.Euler(0f, 0f, -giro * Mathf.Clamp01(Mathf.Abs(velocidad) / 12f) * 0.11f);
-        rotacionRuedas = Mathf.Repeat(rotacionRuedas + velocidad * delta * Mathf.Rad2Deg / 0.37f, 360f);
-        foreach (Transform rueda in ruedas)
-            rueda.localRotation = Quaternion.Euler(rotacionRuedas, 0f, 0f);
-
-        if (origen.z < lineaDeMeta && carro.position.z >= lineaDeMeta)
+        if (movimiento.sqrMagnitude > 0f && Physics.BoxCast(origen + Vector3.up * 0.46f,
+            SemidimensionesCarro, movimiento.normalized, out RaycastHit impacto, rotacion,
+            movimiento.magnitude + 0.05f, barreras, QueryTriggerInteraction.Ignore))
         {
-            ganador = true;
+            movimiento = movimiento.normalized * Mathf.Max(0f, impacto.distance - 0.05f);
             velocidad = 0f;
+        }
+
+        estado.Posicion = origen + movimiento;
+        estado.Rotacion = rotacion;
+        estado.Inclinacion = -estado.Giro * Mathf.InverseLerp(0f, 25f, rapidez) * 2.5f;
+        float recorrido = Vector3.Dot(movimiento, rotacion * Vector3.forward);
+        estado.Rodaje = Mathf.Repeat(estado.Rodaje + recorrido * Mathf.Rad2Deg / RadioRueda, 360f);
+
+        if (enCarrera)
+            RegistrarAvance(origen, estado.Posicion);
+    }
+
+    private void ActualizarRuedas(float rodaje, float giro)
+    {
+        for (int i = 0; i < ruedas.Length; i++)
+        {
+            Transform rueda = ruedas[i];
+            Vector3 eje = rueda.parent.InverseTransformDirection(chasis.right);
+            Vector3 vertical = rueda.parent.InverseTransformDirection(chasis.up);
+            Quaternion rotacion = Quaternion.AngleAxis(rodaje, eje);
+            Quaternion direccion = Quaternion.AngleAxis(i < 2 ? giro * 16f : 0f, vertical);
+            rueda.localRotation = direccion * rotacion * orientacionesRuedas[i];
         }
     }
 
-    private bool Choca(Vector3 origen, Vector3 siguiente, Quaternion rotacion)
+    private void RegistrarAvance(Vector3 origen, Vector3 destino)
     {
-        Vector3 desplazamiento = siguiente - origen;
-        if (desplazamiento.sqrMagnitude < 0.000001f)
-            return false;
-
-        Vector3 centro = origen + Vector3.up * 0.62f;
-        foreach (Collider barrera in barreras)
+        if (!circuito.CruzaControl(siguienteControl, origen, destino, out bool fueraDePista))
         {
-            Bounds zona = barrera.bounds;
-            if (Mathf.Abs(zona.center.z - origen.z) > zona.extents.z + dimensionesCarro.z + desplazamiento.magnitude + 0.5f)
-                continue;
-
-            Vector3 contactoActual = zona.ClosestPoint(centro);
-            Vector3 contactoSiguiente = zona.ClosestPoint(centro + desplazamiento);
-            if ((contactoSiguiente - centro - desplazamiento).sqrMagnitude >
-                (contactoActual - centro).sqrMagnitude)
-                continue;
-
-            Vector3 avance = desplazamiento.normalized;
-            if (Physics.BoxCast(centro, dimensionesCarro, avance, out _,
-                rotacion, desplazamiento.magnitude + 0.04f, 1 << barrera.gameObject.layer))
-                return true;
-
-            if (Physics.CheckBox(centro + desplazamiento, dimensionesCarro, rotacion, 1 << barrera.gameObject.layer))
-                return true;
+            controlOmitido |= fueraDePista;
+            return;
         }
-        return false;
+
+        controlOmitido = false;
+        siguienteControl++;
+        if (siguienteControl < circuito.NumeroDeControles)
+            return;
+
+        siguienteControl = 0;
+        vueltasCompletadas++;
+        if (vueltasCompletadas == vueltas)
+        {
+            termino = true;
+            velocidad = 0f;
+        }
     }
 
     private void LateUpdate()
     {
-        float mezcla = 1f - Mathf.Exp(-7f * Time.deltaTime);
-        camara.transform.position = Vector3.Lerp(camara.transform.position, PosicionCamara(), mezcla);
-        camara.transform.rotation = Quaternion.Slerp(camara.transform.rotation, RotacionCamara(), mezcla);
-        camara.fieldOfView = Mathf.Lerp(camara.fieldOfView, 61f + Mathf.Abs(velocidad) * 0.12f, mezcla);
+        // El carro y la cámara usan la misma pose interpolada en cada fotograma.
+        float fraccion = Mathf.Clamp01((float)((Time.timeAsDouble - Time.fixedTimeAsDouble) / Time.fixedDeltaTime));
+        DibujarCarro(fraccion);
+        rumboCamara = Quaternion.Slerp(rumboCamara, carro.rotation, 1f - Mathf.Exp(-8f * Time.deltaTime));
+        ColocarCamara();
     }
 
-    private Vector3 PosicionCamara() => carro.position + new Vector3(-giro * 0.024f, 4.45f, -8.5f);
+    private void DibujarCarro(float fraccion)
+    {
+        carro.SetPositionAndRotation(Vector3.Lerp(estadoAnterior.Posicion, estado.Posicion, fraccion),
+            Quaternion.Slerp(estadoAnterior.Rotacion, estado.Rotacion, fraccion));
+        float inclinacion = Mathf.Lerp(estadoAnterior.Inclinacion, estado.Inclinacion, fraccion);
+        chasis.localRotation = Quaternion.Euler(0f, 0f, inclinacion);
+        ActualizarRuedas(Mathf.LerpAngle(estadoAnterior.Rodaje, estado.Rodaje, fraccion),
+            Mathf.Lerp(estadoAnterior.Giro, estado.Giro, fraccion));
+    }
 
-    private Quaternion RotacionCamara() => Quaternion.LookRotation(
-        carro.position + new Vector3(giro * 0.08f, 1.3f, 13f) - camara.transform.position);
+    private void ColocarCamara()
+    {
+        if (vistaCockpit)
+        {
+            camara.transform.SetPositionAndRotation(anclajeCockpit.position, anclajeCockpit.rotation);
+            return;
+        }
+
+        Vector3 posicion = carro.position + rumboCamara * new Vector3(0f, 3.55f, -7.45f);
+        Vector3 objetivo = carro.position + rumboCamara * new Vector3(0f, 0.85f, 6.5f);
+        camara.transform.SetPositionAndRotation(posicion, Quaternion.LookRotation(objetivo - posicion));
+    }
+
+    private void AplicarVista()
+    {
+        cabezaPiloto.enabled = !vistaCockpit;
+        camara.fieldOfView = vistaCockpit ? 68f : campoExterior;
+        camara.nearClipPlane = vistaCockpit ? 0.08f : cercaExterior;
+        camara.farClipPlane = vistaCockpit ? 1800f : lejosExterior;
+        ColocarCamara();
+    }
 
     private void Reiniciar()
     {
-        carro.SetPositionAndRotation(new Vector3(0f, 0f, Inicio), Quaternion.identity);
-        chasis.localRotation = Quaternion.identity;
-        velocidad = giro = tiempo = rotacionRuedas = 0f;
-        enCarrera = ganador = false;
-        camara.transform.position = PosicionCamara();
-        camara.transform.rotation = RotacionCamara();
-        camara.fieldOfView = 61f;
-        foreach (Transform rueda in ruedas)
-            rueda.localRotation = Quaternion.identity;
+        Transform salida = circuito.Salida;
+        estado = new EstadoCarro { Posicion = salida.position, Rotacion = salida.rotation };
+        estadoAnterior = estado;
+        velocidad = tiempo = 0f;
+        vueltasCompletadas = siguienteControl = 0;
+        enCarrera = termino = controlOmitido = false;
+        DibujarCarro(1f);
+        rumboCamara = salida.rotation;
+        AplicarVista();
     }
 
     private void OnGUI()
     {
-        float escala = Mathf.Min(Screen.width / 1100f, Screen.height / 660f);
+        float escala = Mathf.Min(Screen.width / 960f, Screen.height / 540f);
         float ancho = Screen.width / escala;
         float alto = Screen.height / escala;
         Matrix4x4 matriz = GUI.matrix;
         GUI.matrix = Matrix4x4.Scale(new Vector3(escala, escala, 1f));
 
-        if (ganador)
+        if (termino)
         {
-            Panel(new Rect(0, 0, ancho, alto), new Color(0.02f, 0.06f, 0.07f, 0.72f));
-            Rect tarjeta = new Rect(ancho * 0.5f - 220, alto * 0.5f - 126, 440, 252);
-            Panel(tarjeta, Tinta);
-            Panel(new Rect(tarjeta.x, tarjeta.y, tarjeta.width, 4), Menta);
-            Etiqueta(new Rect(tarjeta.x, tarjeta.y + 23, tarjeta.width, 27), "META CRUZADA", 16, Menta, TextAnchor.MiddleCenter);
-            Etiqueta(new Rect(tarjeta.x, tarjeta.y + 52, tarjeta.width, 78), "¡Ganaste!", 52, Texto, TextAnchor.MiddleCenter);
-            Etiqueta(new Rect(tarjeta.x, tarjeta.y + 130, tarjeta.width, 36), $"Tiempo   {tiempo:F1} s", 24, Suave, TextAnchor.MiddleCenter);
-
-            GUIStyle boton = new GUIStyle(GUI.skin.button) { fontSize = 17, fontStyle = FontStyle.Bold };
-            if (GUI.Button(new Rect(tarjeta.x + 88, tarjeta.y + 188, 264, 41), "Volver a correr  (Enter)", boton))
+            Panel(new Rect(0, 0, ancho, alto), new Color(0f, 0f, 0f, 0.42f));
+            Rect tarjeta = new Rect(ancho * 0.5f - 152, alto * 0.5f - 98, 304, 196);
+            Panel(tarjeta, Fondo);
+            Etiqueta(new Rect(tarjeta.x, tarjeta.y + 23, tarjeta.width, 37), "Carrera terminada",
+                26, Texto, TextAnchor.MiddleCenter);
+            Etiqueta(new Rect(tarjeta.x, tarjeta.y + 69, tarjeta.width, 30), TiempoFormateado(),
+                22, Secundario, TextAnchor.MiddleCenter);
+            if (GUI.Button(new Rect(tarjeta.x + 42, tarjeta.y + 124, 220, 38), "Volver a correr  ·  Enter"))
                 Reiniciar();
         }
         else
         {
-            Panel(new Rect(24, alto - 110, 155, 86), Tinta);
-            Etiqueta(new Rect(40, alto - 104, 121, 46), $"{Mathf.RoundToInt(Mathf.Abs(velocidad) * 3.6f):000}", 36, Texto);
-            Etiqueta(new Rect(42, alto - 59, 118, 26), "KM/H", 13, Menta);
+            Panel(new Rect(20, 20, 132, 62), Fondo);
+            Etiqueta(new Rect(32, 25, 108, 23), $"Vuelta  {vueltasCompletadas + 1}/{vueltas}", 15, Texto);
+            Etiqueta(new Rect(32, 47, 108, 27), TiempoFormateado(), 19, Secundario);
+
+            Panel(new Rect(ancho - 137, alto - 66, 117, 46), Fondo);
+            Etiqueta(new Rect(ancho - 135, alto - 66, 59, 46),
+                Mathf.RoundToInt(Mathf.Abs(velocidad) * 3.6f).ToString(), 27, Texto, TextAnchor.MiddleRight);
+            Etiqueta(new Rect(ancho - 69, alto - 64, 47, 46), "km/h", 14, Secundario);
+
+            if (controlOmitido)
+            {
+                Panel(new Rect(ancho * 0.5f - 138, 20, 276, 34), Fondo);
+                Etiqueta(new Rect(ancho * 0.5f - 138, 20, 276, 34), "Regresa al punto que saltaste",
+                    15, Texto, TextAnchor.MiddleCenter);
+            }
         }
 
         GUI.matrix = matriz;
+    }
+
+    private string TiempoFormateado()
+    {
+        int decimas = Mathf.FloorToInt(tiempo * 10f);
+        return $"{decimas / 600:00}:{decimas / 10 % 60:00}.{decimas % 10}";
     }
 
     private static bool Pulsada(KeyCode primera, KeyCode segunda) => Input.GetKey(primera) || Input.GetKey(segunda);
@@ -184,7 +283,8 @@ public sealed class Carrera : MonoBehaviour
         GUI.color = anterior;
     }
 
-    private static void Etiqueta(Rect rect, string texto, int tamano, Color color, TextAnchor alineacion = TextAnchor.MiddleLeft)
+    private static void Etiqueta(Rect rect, string texto, int tamano, Color color,
+        TextAnchor alineacion = TextAnchor.MiddleLeft)
     {
         GUIStyle estilo = new GUIStyle(GUI.skin.label)
         {

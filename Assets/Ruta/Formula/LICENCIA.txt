@@ -1,0 +1,5 @@
+Open-Wheel Formula Car v1 (LOD0), publicado por tevy con licencia CC0 1.0 Universal.
+https://tevy.dev/models/formula-car
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Convertido de GLB a FBX, con texturas y materiales adaptados para Unity.
